@@ -8,15 +8,17 @@ struct Answer {
 
 /// Runs router.sh. A whole renewal is one call.
 func ask(_ mode: String, locations: [String], id: String = "") async -> Answer {
-    await withCheckedContinuation { done in
+    #if TEST
+    // The UI test clicks Renew automatically. Never run router.sh in this build.
+    try? await Task.sleep(for: .milliseconds(mode == "renew" ? 600 : 50))
+    return Answer(code: mode == "renew" ? 4 : 0, ip: "203.0.113.1", uptime: 60, router: "192.0.2.1", id: "uuid:test")
+    #else
+    return await withCheckedContinuation { done in
         DispatchQueue.global().async {
             let p = Process(), pipe = Pipe()
             p.executableURL = URL(fileURLWithPath: "/bin/sh")
             p.arguments = [Bundle.main.path(forResource: "router", ofType: "sh") ?? ""]
             var environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"] // inherit nothing, proxies included
-            #if TEST
-            environment = ProcessInfo.processInfo.environment
-            #endif
             environment["mode"] = mode
             environment["known"] = id
             environment["locations"] = locations.joined(separator: " ")
@@ -37,6 +39,7 @@ func ask(_ mode: String, locations: [String], id: String = "") async -> Answer {
             done.resume(returning: a)
         }
     }
+    #endif
 }
 
 /// Asks all devices on the network via SSDP where their router description is. router.sh checks which one belongs to the router.
@@ -110,7 +113,7 @@ final class Panel: NSPanel {
     #endif
     // Remembers the router from the first launch. On other networks, button and link stay locked.
     #if TEST
-    var known = ProcessInfo.processInfo.environment["KNOWN"]
+    var known: String?
     #else
     var known = UserDefaults.standard.string(forKey: "router") { didSet { UserDefaults.standard.set(known, forKey: "router") } }
     #endif
@@ -173,7 +176,9 @@ final class Panel: NSPanel {
         #if TEST
         print(z, "|", m.ip, "|", text); fflush(stdout)
         let r = ImageRenderer(content: Bubble(m: m, renew: {}, copy: { _ in }, openRouter: {}).background(.teal)); r.scale = 2
-        try? r.nsImage?.tiffRepresentation?.write(to: URL(fileURLWithPath: ProcessInfo.processInfo.environment["L"]! + ".\(z).tiff"))
+        if let prefix = ProcessInfo.processInfo.environment["L"] {
+            try? r.nsImage?.tiffRepresentation?.write(to: URL(fileURLWithPath: prefix + ".\(z).tiff"))
+        }
         #endif
     }
 
