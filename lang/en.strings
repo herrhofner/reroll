@@ -28,3 +28,10 @@
 "Renewal failed" = "Renewal failed";
 "Use this router from now on" = "Use this router from now on";
 "Quit Reroll" = "Quit Reroll";
+"Version %@" = "Version %@";
+"Check for Updates…" = "Check for Updates…";
+"Reroll is up to date." = "Reroll is up to date.";
+"Version %@ is available." = "Version %@ is available.";
+"Download" = "Download";
+"Later" = "Later";
+"Could not check for updates." = "Could not check for updates.";

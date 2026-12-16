@@ -60,13 +60,13 @@ The app ends up in `~/Applications`.
 
 ## Usage
 
-Left-click the symbol to open the window, right-click it for the menu to quit. The app starts at login. You can turn that off in System Settings under “Login Items”.
+Left-click the symbol to open the window, right-click it for the menu: version, update check and quit. The app starts at login. You can turn that off in System Settings under “Login Items”.
 
 The app remembers the first router it finds. On other networks, disconnecting and the router link are locked. If you get a new router, choose “Use this router from now on” in the menu.
 
 ## Privacy and security
 
-- The app only talks to devices on your local network. There is no server, no tracking and no update check.
+- The app only talks to devices on your local network. There is no server and no tracking. Only when you choose “Check for Updates…” in the menu does it ask GitHub for the latest version.
 - It only stores your router's ID and whether the login item was set up.
 - It uses UPnP without a login. Any device on your network can do the same, even without this app. UPnP uses plain HTTP. The remembered router ID helps prevent accidental disconnects on another network, but it cannot authenticate the router.
 

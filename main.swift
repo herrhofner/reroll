@@ -8,6 +8,14 @@ func ipv4(_ value: String?) -> String? {
     return value
 }
 
+/// "v1.2" from GitHub, newer than the running "1.1"? Returns "1.2" then.
+func newer(_ tag: String, than version: String) -> String? {
+    let tag = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+    guard tag.range(of: #"^[0-9]+(\.[0-9]+)*$"#, options: .regularExpression) != nil,
+          tag.compare(version, options: .numeric) == .orderedDescending else { return nil }
+    return tag
+}
+
 struct Answer {
     var code: Int32 = -1
     var ip = "", uptime: Int?, up: Double?, down: Double?
@@ -174,6 +182,10 @@ final class Panel: NSPanel {
     func applicationDidFinishLaunching(_: Notification) {
         useRouter.target = self
         useRouter.isHidden = true
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        menu.addItem(withTitle: tr("Version %@", version), action: nil, keyEquivalent: "")
+        menu.addItem(withTitle: tr("Check for Updates…"), action: #selector(checkForUpdates), keyEquivalent: "").target = self
+        menu.addItem(.separator())
         menu.addItem(useRouter)
         menu.addItem(withTitle: tr("Quit Reroll"), action: #selector(NSApplication.terminate), keyEquivalent: "")
         let content = NSHostingView(rootView: Bubble(m: m, renew: { [unowned self] in renew() }, copy: { [unowned self] in copy($0) }, openRouter: { [unowned self] in openRouter() }))
@@ -341,6 +353,35 @@ final class Panel: NSPanel {
         Task { await refresh() }
     }
 
+    /// Only on request: asks GitHub for the latest release.
+    @objc func checkForUpdates() {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        Task {
+            struct Release: Decodable { let tag_name: String }
+            var request = URLRequest(url: URL(string: "https://api.github.com/repos/herrhofner/reroll/releases/latest")!, timeoutInterval: 10)
+            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            let tag: String? = if let (data, response) = try? await URLSession.shared.data(for: request),
+                                  (response as? HTTPURLResponse)?.statusCode == 200 {
+                try? JSONDecoder().decode(Release.self, from: data).tag_name
+            } else { nil }
+            let alert = NSAlert()
+            if tag == nil {
+                alert.messageText = tr("Could not check for updates.")
+            } else if let latest = newer(tag!, than: version) {
+                alert.messageText = tr("Version %@ is available.", latest)
+                if Bundle.main.bundlePath.contains("/Cellar/") { alert.informativeText = "brew upgrade reroll" }
+                alert.addButton(withTitle: tr("Download"))
+                alert.addButton(withTitle: tr("Later"))
+            } else {
+                alert.messageText = tr("Reroll is up to date.")
+            }
+            NSApp.activate()
+            if alert.runModal() == .alertFirstButtonReturn, alert.buttons.count == 2 {
+                NSWorkspace.shared.open(URL(string: "https://github.com/herrhofner/reroll/releases/latest")!)
+            }
+        }
+    }
+
     func copy(_ address: String) {
         pasteboard.clearContents()
         pasteboard.setString(address, forType: .string)
@@ -451,7 +492,9 @@ precondition(location("HTTP/1.1 200 OK\r\nLocation: http://192.0.2.1:5000/r.xml\
 for bad in ["999.0.2.1", "192.0.2.1@b", "192.0.2.1:65536", "192.0.2.1/a b"] {
     precondition(location("LOCATION: http://\(bad)/x\r\n") == nil)
 }
-print("ok    Swift response parsing, IPv4, IPv6 and SSDP")
+precondition(newer("v1.2", than: "1.1") == "1.2" && newer("v1.10", than: "1.9") == "1.10")
+precondition(newer("v1.1", than: "1.1") == nil && newer("v1.0", than: "1.1") == nil && newer("v2-beta", than: "1.1") == nil)
+print("ok    Swift response parsing, IPv4, IPv6, SSDP and version check")
 #else
 MainActor.assumeIsolated {
     let app = NSApplication.shared, delegate = App()
