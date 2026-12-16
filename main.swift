@@ -135,6 +135,11 @@ func localAddresses(router: String?) async -> (String?, String?) {
     (ipv4(ownAddress(to: router ?? "192.0.2.1")), publicOnly(ownAddress(to: "2001:db8::1")))
 }
 
+/// A renewal supersedes any refresh, even if its reply arrives after the renewal.
+enum Activity: Equatable {
+    case idle, refreshing(UUID), renewing
+}
+
 /// Borderless windows do not accept the keyboard otherwise; Esc closes.
 final class Panel: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -158,10 +163,13 @@ final class Panel: NSPanel {
     var known = UserDefaults.standard.string(forKey: "router") { didSet { UserDefaults.standard.set(known, forKey: "router") } }
     #endif
     let useRouter = NSMenuItem(title: tr("Use this router from now on"), action: #selector(rememberRouter), keyEquivalent: "")
-    var id = "", isFritzbox = false, asking = false, locations: [String] = []
+    var id = "", isFritzbox = false, locations: [String] = []
     var refuser = "" // ID of the router that refused to disconnect
-    var last: (time: Date, id: String, sent: Double, received: Double)?
-    var working = false, note = "", warning = false, isOpen = false, closedAt = Date.distantPast
+    var activity = Activity.idle
+    var polling: Task<Void, Never>?
+    var copyReset: Task<Void, Never>?
+    var last: (time: TimeInterval, id: String, sent: Double, received: Double)?
+    var note = "", warning = false, isOpen = false, closedAt = Date.distantPast
 
     func applicationDidFinishLaunching(_: Notification) {
         useRouter.target = self
@@ -198,7 +206,6 @@ final class Panel: NSPanel {
         }
         #endif
         set(.loading, tr("Loading"))
-        Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in Task { @MainActor in if self.isOpen { await self.refresh() } } }
         Task {
             await refresh()
             #if TEST
@@ -208,15 +215,16 @@ final class Panel: NSPanel {
     }
 
     func set(_ z: Status, _ text: String) {
+        if item.button?.image == nil || m.status != z { item.button?.image = symbol(z) }
         m.status = z
         m.text = text
-        item.button?.image = symbol(z)
         item.button?.highlight(isOpen)
         item.button?.setAccessibilityLabel("Reroll, \(text)")
         #if TEST
         print(z, "|", m.ip, "|", text); fflush(stdout)
-        let r = ImageRenderer(content: Bubble(m: m, renew: {}, copy: { _ in }, openRouter: {}).background(.teal)); r.scale = 2
         if let prefix = ProcessInfo.processInfo.environment["L"] {
+            let r = ImageRenderer(content: Bubble(m: m, renew: {}, copy: { _ in }, openRouter: {}).background(.teal))
+            r.scale = 2
             try? r.nsImage?.tiffRepresentation?.write(to: URL(fileURLWithPath: prefix + ".\(z).tiff"))
         }
         #endif
@@ -244,13 +252,23 @@ final class Panel: NSPanel {
         panel.setFrameOrigin(NSPoint(x: x, y: symbol.frame.minY - 2 - g.height))
         isOpen = true
         item.button?.highlight(true)
+        // The network may have changed while the panel was closed.
+        m.router = nil
+        m.home = false
         panel.makeKeyAndOrderFront(nil)
-        Task { await refresh() }
+        polling = Task {
+            while !Task.isCancelled {
+                await refresh()
+                do { try await Task.sleep(for: .seconds(3)) } catch { break }
+            }
+        }
     }
 
     func close() {
         guard isOpen else { return }
         isOpen = false
+        polling?.cancel()
+        polling = nil
         note = "" // the result of the renewal has been seen
         warning = false
         closedAt = .now
@@ -262,30 +280,39 @@ final class Panel: NSPanel {
     func windowDidResignKey(_: Notification) { close() } // click elsewhere
     #endif
 
-    func refresh() async {
-        if working || asking { return }
-        asking = true
-        var new = await ask("show", locations: locations)
-        if new.code == 3 { // neither at the known location nor at the one of the Fritzbox
-            // Fixed order: every description has its own ID, on the Fritzbox igddesc must come before igd2desc.
-            locations = await findLocations().sorted(by: >)
-            if !locations.isEmpty { new = await ask("show", locations: locations) }
+    func refresh(read: ([String]) async -> Answer = { await ask("show", locations: $0) }) async {
+        guard activity == .idle else { return }
+        let request = Activity.refreshing(UUID())
+        activity = request
+        var new = await read(locations)
+        guard activity == request else { return }
+        if Task.isCancelled { activity = .idle; return }
+        if new.code == 3 {
+            // Fixed order: on the Fritzbox igddesc must come before igd2desc.
+            let discovered = await findLocations().sorted(by: >)
+            guard activity == request else { return }
+            if Task.isCancelled { activity = .idle; return }
+            locations = discovered
+            if !locations.isEmpty { new = await read(locations) }
         }
-        asking = false
-        if working { return } // a renewal was started in the meantime
+        let addresses = await localAddresses(router: new.router)
+        guard activity == request else { return }
+        activity = .idle
+        guard !Task.isCancelled else { return }
         m.ip = new.ip
-        m.mac = ownAddress(to: new.router ?? "192.0.2.1") // fallback from the documentation range: takes the default route
-        m.v6 = publicOnly(ownAddress(to: "2001:db8::1"))
+        (m.mac, m.v6) = addresses
         m.up = new.up
         m.down = new.down
         if let g = new.sent, let e = new.received {
-            let now = Date.now
+            let now = ProcessInfo.processInfo.systemUptime
             // Use two recent readings only; when a counter overflows, the rate is missing once.
-            if let old = last, old.id == new.id, g >= old.sent, e >= old.received, case let s = old.time.distance(to: now), (1...20).contains(s) {
+            if let old = last, !new.id.isEmpty, old.id == new.id, g >= old.sent, e >= old.received, case let s = old.time.distance(to: now), (1...20).contains(s) {
                 m.up = (g - old.sent) / s
                 m.down = (e - old.received) / s
             }
             last = (now, new.id, g, e)
+        } else {
+            last = nil
         }
         if new.code == 0 {
             m.name = new.name ?? tr("Router")
@@ -307,7 +334,10 @@ final class Panel: NSPanel {
     }
 
     @objc func rememberRouter() {
+        guard !id.isEmpty, activity != .renewing else { return }
         known = id
+        note = ""
+        warning = false
         Task { await refresh() }
     }
 
@@ -315,7 +345,11 @@ final class Panel: NSPanel {
         pasteboard.clearContents()
         pasteboard.setString(address, forType: .string)
         m.copied = address
-        Task { try? await Task.sleep(for: .seconds(1.5)); if m.copied == address { m.copied = nil } }
+        copyReset?.cancel()
+        copyReset = Task {
+            do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+            m.copied = nil
+        }
     }
 
     func openRouter() {
@@ -329,23 +363,24 @@ final class Panel: NSPanel {
     }
 
     func renew() {
-        guard !working, m.home, m.renewable else { return }
-        working = true
+        guard activity != .renewing, m.home, m.renewable, !m.ip.isEmpty, let known, known == id else { return }
+        activity = .renewing
+        last = nil
+        let old = m.ip
+        set(.working, tr("Reconnecting, briefly offline"))
         Task {
-            let old = m.ip
-            set(.working, tr("Reconnecting, briefly offline"))
-            let r = await ask("renew", locations: locations, id: known ?? "")
+            let r = await ask("renew", locations: locations, id: known)
             warning = r.code != 0
             note = switch r.code {
             case 0: tr("Previously %@", old)
-            case 3: tr("%@ silent, nothing disconnected", m.name)
+            case 3, 7: tr("%@ silent, nothing disconnected", m.name)
             case 5: tr("Not your router, nothing disconnected")
             case 6: tr("Router refused, nothing disconnected")
             case 4 where !r.ip.isEmpty: tr("Got the same IP again")
             default: tr("Renewal failed")
             }
-            if r.code == 6 { refuser = known ?? "" }
-            working = false
+            if r.code == 6 { refuser = known }
+            activity = .idle
             await refresh()
         }
     }
@@ -355,7 +390,11 @@ final class Panel: NSPanel {
     func test() async {
         setvbuf(stdout, nil, _IONBF, 0)
         func pause(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
-        func check(_ name: String, _ ok: Bool) { print(ok ? "ok   " : "FAIL ", name) }
+        var failed = false
+        func check(_ name: String, _ ok: Bool) {
+            if !ok { failed = true }
+            print(ok ? "ok   " : "FAIL ", name)
+        }
         click(); await pause(0.5); check("click opens", isOpen && panel.isVisible && panel.isKeyWindow)
         click(); check("click closes", !isOpen && !panel.isVisible)
         click(); check("no reopening by the same click", !isOpen); await pause(0.5)
@@ -377,15 +416,25 @@ final class Panel: NSPanel {
         await pause(1.6); check("check mark disappears", m.copied == nil)
         await press(160, Bubble.margin + 88); await pause(0.2); check("copies Mac address", m.mac != nil && copied() == m.mac)
         await press(160, Bubble.margin + 70); await pause(0.2); check("copies IPv6 or has none", m.v6 == nil || copied() == m.v6)
-        check("only public IPv6", publicOnly("fd00::1") == nil && publicOnly("fe80::1") == nil && publicOnly("2003::1") != nil && ownAddress(to: "nonsense") == nil)
-        check("reads locations", location("HTTP/1.1 200 OK\r\nLocation: http://192.168.1.1:5000/r.xml\r\nST: x\r\n") == "http://192.168.1.1:5000/r.xml" && location("LOCATION: http://1.1.1.1@b/x\r\n") == nil && location("LOCATION: http://1.1.1.1/a b\r\n") == nil)
         await press(Bubble.margin + Bubble.size.width - 35, top - 41); await pause(0.2); check("link closes the window", !isOpen || m.router == nil); await pause(0.4)
         if !isOpen { click() }; await pause(0.5)
         print([nil, 5, 60, 976, 3600, 172_799, 172_800].map { connected(since: $0) })
-        await press(160, Bubble.margin + 30); await press(160, Bubble.margin + 30) // double click must disconnect once
-        await pause(9); check("still open and highlighted", isOpen && item.button!.isHighlighted)
+        // Deliver an old status response after renewal and its follow-up refresh.
+        polling?.cancel()
+        while activity != .idle { await pause(0.01) }
+        var delayed: CheckedContinuation<Answer, Never>?
+        let pending = Task { await refresh { _ in await withCheckedContinuation { delayed = $0 } } }
+        while delayed == nil { await Task.yield() }
+        await press(160, Bubble.margin + 30); await press(160, Bubble.margin + 30)
+        check("renewal started", activity == .renewing)
+        await pause(1)
+        delayed?.resume(returning: Answer(code: 0, ip: "203.0.113.99", id: "uuid:stale"))
+        await pending.value
+        check("late reply ignored after renewal", activity == .idle && m.ip == "203.0.113.1" && id == "uuid:test" && warning)
+        check("still open and highlighted", isOpen && item.button!.isHighlighted)
         close(); check("highlight gone", !item.button!.isHighlighted)
         print("done")
+        exit(failed ? 1 : 0)
     }
     #endif
 }

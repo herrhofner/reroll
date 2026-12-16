@@ -67,7 +67,7 @@ struct Bar: View {
 }
 
 struct Bubble: View {
-    static let size = CGSize(width: 288, height: 250), tipHeight: CGFloat = 16, margin: CGFloat = 28
+    nonisolated static let size = CGSize(width: 288, height: 250), tipHeight: CGFloat = 16, margin: CGFloat = 28
     @ObservedObject var m: Model
     let renew: () -> Void, copy: (String) -> Void, openRouter: () -> Void
     var body: some View {
