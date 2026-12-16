@@ -28,3 +28,10 @@
 "Renewal failed" = "Wisselen mislukt";
 "Use this router from now on" = "Voortaan deze router gebruiken";
 "Quit Reroll" = "Stop Reroll";
+"Version %@" = "Versie %@";
+"Check for Updates…" = "Zoek naar updates…";
+"Reroll is up to date." = "Reroll is up-to-date.";
+"Version %@ is available." = "Versie %@ is beschikbaar.";
+"Download" = "Download";
+"Later" = "Later";
+"Could not check for updates." = "Kon niet naar updates zoeken.";

@@ -28,3 +28,10 @@
 "Renewal failed" = "変更に失敗しました";
 "Use this router from now on" = "今後はこのルーターを使用";
 "Quit Reroll" = "Rerollを終了";
+"Version %@" = "バージョン %@";
+"Check for Updates…" = "アップデートを確認…";
+"Reroll is up to date." = "Reroll は最新です。";
+"Version %@ is available." = "バージョン %@ が利用可能です。";
+"Download" = "ダウンロード";
+"Later" = "後で";
+"Could not check for updates." = "アップデートを確認できませんでした。";

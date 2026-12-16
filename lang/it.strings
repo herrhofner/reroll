@@ -28,3 +28,10 @@
 "Renewal failed" = "Cambio non riuscito";
 "Use this router from now on" = "Usa questo router d’ora in poi";
 "Quit Reroll" = "Esci da Reroll";
+"Version %@" = "Versione %@";
+"Check for Updates…" = "Controlla aggiornamenti…";
+"Reroll is up to date." = "Reroll è aggiornato.";
+"Version %@ is available." = "La versione %@ è disponibile.";
+"Download" = "Scarica";
+"Later" = "Più tardi";
+"Could not check for updates." = "Impossibile controllare gli aggiornamenti.";
