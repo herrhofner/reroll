@@ -133,4 +133,6 @@ for f in sorted(glob.glob("lang/*.strings")):
     else: print("ok    " + f)
 sys.exit(bad)
 PY
-exit $failed
+swiftc -D CHECKS main.swift Bubble.swift -o "$lab/checks"
+"$lab/checks"
+exit "$failed"

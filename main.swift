@@ -1,9 +1,37 @@
 import ServiceManagement
 import SwiftUI
 
+func ipv4(_ value: String?) -> String? {
+    var address = in_addr()
+    guard let value, !value.utf8.contains(0), inet_pton(AF_INET, value, &address) == 1,
+          address.s_addr != 0 else { return nil }
+    return value
+}
+
 struct Answer {
-    var code: Int32 = -1, ip = "", uptime: Int?, up: Double?, down: Double?, router: String?, id = "", name: String?, renewable = true
+    var code: Int32 = -1
+    var ip = "", uptime: Int?, up: Double?, down: Double?
+    var router: String?, id = "", name: String?, renewable = true
     var sent: Double?, received: Double? // counters, in case the router gives no rates
+
+    static func parse(_ text: String, code: Int32) -> Answer {
+        guard code == 0 || code == 4 else { return Answer(code: code) }
+        var fields: [Substring: String] = [:]
+        for line in text.split(separator: "\n") {
+            guard let separator = line.firstIndex(of: "=") else { continue }
+            let key = line[..<separator]
+            guard fields[key] == nil else { return Answer() }
+            fields[key] = String(line[line.index(after: separator)...])
+        }
+        func counter(_ key: Substring) -> Double? {
+            fields[key].flatMap { UInt64($0) }.map { Double($0) }
+        }
+        return Answer(code: code, ip: ipv4(fields["ip"]) ?? "",
+                      uptime: fields["uptime"].flatMap { UInt32($0) }.map { Int($0) },
+                      up: counter("up"), down: counter("down"), router: ipv4(fields["router"]),
+                      id: fields["id"] ?? "", name: fields["name"], renewable: fields["renewable"] != "no",
+                      sent: counter("sent"), received: counter("received"))
+    }
 }
 
 /// Runs router.sh. A whole renewal is one call.
@@ -17,7 +45,10 @@ func ask(_ mode: String, locations: [String], id: String = "") async -> Answer {
         DispatchQueue.global().async {
             let p = Process(), pipe = Pipe()
             p.executableURL = URL(fileURLWithPath: "/bin/bash")
-            p.arguments = [Bundle.main.path(forResource: "router", ofType: "sh") ?? ""]
+            guard let script = Bundle.main.path(forResource: "router", ofType: "sh") else {
+                return done.resume(returning: Answer())
+            }
+            p.arguments = [script]
             var environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"] // inherit nothing, proxies included
             environment["mode"] = mode
             environment["known"] = id
@@ -27,16 +58,8 @@ func ask(_ mode: String, locations: [String], id: String = "") async -> Answer {
             do { try p.run() } catch { return done.resume(returning: Answer()) }
             let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             p.waitUntilExit()
-            var w: [Substring: String] = [:]
-            for line in text.split(separator: "\n") {
-                let part = line.split(separator: "=", maxSplits: 1)
-                if part.count == 2 { w[part[0]] = String(part[1]) }
-            }
-            let address = { (s: String?) in s != "0.0.0.0" && s?.range(of: #"^\d{1,3}(\.\d{1,3}){3}$"#, options: .regularExpression) != nil ? s : nil }
-            let a = Answer(code: p.terminationStatus, ip: address(w["ip"]) ?? "", uptime: w["uptime"].flatMap { Int($0) }, up: w["up"].flatMap { Double($0) },
-                            down: w["down"].flatMap { Double($0) }, router: address(w["router"]), id: w["id"] ?? "", name: w["name"],
-                            renewable: w["renewable"] != "no", sent: w["sent"].flatMap { Double($0) }, received: w["received"].flatMap { Double($0) })
-            done.resume(returning: a)
+            let code = p.terminationReason == .exit ? p.terminationStatus : -1
+            done.resume(returning: Answer.parse(text, code: code))
         }
     }
     #endif
@@ -54,24 +77,31 @@ func findLocations() async -> [String] {
             target.sin_family = sa_family_t(AF_INET)
             target.sin_port = in_port_t(1900).bigEndian
             target.sin_addr.s_addr = inet_addr("239.255.255.250")
-            setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            guard setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0 else { return }
+            var sent = false
             for version in [1, 2, 1, 2] { // twice, because UDP may lose packets
                 let request = Array("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: urn:schemas-upnp-org:device:InternetGatewayDevice:\(version)\r\n\r\n".utf8)
-                _ = withUnsafePointer(to: &target) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(s, request, request.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+                let count = withUnsafePointer(to: &target) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(s, request, request.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+                if count == request.count { sent = true }
             }
-            let end = Date.now + 2
+            guard sent else { return }
+            let end = ContinuousClock.now + .seconds(2)
             var buffer = [UInt8](repeating: 0, count: 2048)
-            while .now < end, locations.count < 8 {
+            while ContinuousClock.now < end, locations.count < 8 {
                 let n = recv(s, &buffer, buffer.count, 0)
-                if n > 0, let found = location(String(decoding: buffer[..<n], as: UTF8.self)), !locations.contains(found) { locations.append(found) }
+                if n < 0 && errno != EAGAIN && errno != EINTR { break }
+                if n > 0, n < buffer.count, let found = location(String(decoding: buffer[..<n], as: UTF8.self)), !locations.contains(found) { locations.append(found) }
             }
         }
     }
 }
 
 func location(_ answer: String) -> String? {
-    answer.range(of: #"(?im)^location:[ \t]*http://[0-9.]+(:[0-9]+)?/[A-Za-z0-9._~/?=&%+-]*(?=\s*$)"#, options: .regularExpression)
-        .map { answer[$0].drop { $0 != ":" }.dropFirst().trimmingCharacters(in: .whitespaces) }
+    let pattern = #"(?im)^location:[ \t]*http://[0-9.]+(:[0-9]{1,5})?/[A-Za-z0-9._~/?=&%+-]*[ \t]*$"#
+    guard let range = answer.range(of: pattern, options: .regularExpression) else { return nil }
+    let raw = answer[range].drop { $0 != ":" }.dropFirst().trimmingCharacters(in: .whitespaces)
+    guard let url = URL(string: raw), ipv4(url.host) != nil, (1...65535).contains(url.port ?? 80) else { return nil }
+    return raw
 }
 
 /// The address this Mac would use to reach the target. connect() on UDP only picks the route and sends nothing.
@@ -89,11 +119,21 @@ func ownAddress(to target: String) -> String? {
     let ok = withUnsafeMutablePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
         getsockname(s, $0, &length) == 0 && getnameinfo($0, length, &name, socklen_t(name.count), nil, 0, NI_NUMERICHOST) == 0
     } }
-    return ok ? String(cString: name) : nil
+    return ok ? String(decoding: name.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) : nil
 }
 
-/// Only 2000::/3 is reachable on the internet, fd… and fe80… are local.
-func publicOnly(_ v6: String?) -> String? { v6.flatMap { $0.hasPrefix("2") || $0.hasPrefix("3") ? $0 : nil } }
+/// Keep global unicast addresses (2000::/3), excluding link-local and unique local addresses.
+func publicOnly(_ v6: String?) -> String? {
+    var address = in6_addr()
+    guard let v6, !v6.utf8.contains(0), inet_pton(AF_INET6, v6, &address) == 1,
+          address.__u6_addr.__u6_addr8.0 & 0xe0 == 0x20 else { return nil }
+    return v6
+}
+
+// Numeric documentation addresses select the default routes without sending packets.
+func localAddresses(router: String?) async -> (String?, String?) {
+    (ipv4(ownAddress(to: router ?? "192.0.2.1")), publicOnly(ownAddress(to: "2001:db8::1")))
+}
 
 /// Borderless windows do not accept the keyboard otherwise; Esc closes.
 final class Panel: NSPanel {
@@ -350,9 +390,24 @@ final class Panel: NSPanel {
     #endif
 }
 
+#if CHECKS
+let sample = Answer.parse("ip=203.0.113.1\nrouter=192.0.2.1\nuptime=42\nup=12\ndown=34\n", code: 0)
+precondition(sample.ip == "203.0.113.1" && sample.uptime == 42 && sample.up == 12 && sample.down == 34)
+let invalid = Answer.parse("ip=999.0.1.1\nrouter=0.0.0.0\nuptime=-1\nup=nan\ndown=inf\n", code: 0)
+precondition(invalid.ip.isEmpty && invalid.router == nil && invalid.uptime == nil && invalid.up == nil && invalid.down == nil)
+precondition(Answer.parse("id=x\nid=y", code: 0).id.isEmpty && Answer.parse("ip=192.0.2.1", code: 3).ip.isEmpty)
+precondition(publicOnly("2abc::1") != nil && publicOnly("2bad") == nil && publicOnly("3::1") == nil)
+precondition(publicOnly("fe80::1") == nil && publicOnly("fd00::1") == nil && publicOnly("::ffff:192.0.2.1") == nil)
+precondition(location("HTTP/1.1 200 OK\r\nLocation: http://192.0.2.1:5000/r.xml\r\nST: x\r\n") == "http://192.0.2.1:5000/r.xml")
+for bad in ["999.0.2.1", "192.0.2.1@b", "192.0.2.1:65536", "192.0.2.1/a b"] {
+    precondition(location("LOCATION: http://\(bad)/x\r\n") == nil)
+}
+print("ok    Swift response parsing, IPv4, IPv6 and SSDP")
+#else
 MainActor.assumeIsolated {
     let app = NSApplication.shared, delegate = App()
     app.delegate = delegate
     app.setActivationPolicy(.accessory)
     withExtendedLifetime(delegate) { app.run() } // NSApplication holds the delegate weakly
 }
+#endif
