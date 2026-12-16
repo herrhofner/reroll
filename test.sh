@@ -43,11 +43,17 @@ refuse=1; run; is "router refuses: reported at once" "$code $(cut) $(cat "$lab/c
 python3 - <<'PY' || failed=1
 import glob, json, re, subprocess, sys
 used = {k for f in ("main.swift", "Bubble.swift") for k in re.findall(r'\btr\("([^"]+)"', open(f).read())} | {"NSLocalNetworkUsageDescription"}
-bad = 0
+def strings(path):
+    return json.loads(subprocess.check_output(["plutil", "-convert", "json", "-o", "-", path]))
+
+english = strings("lang/en.strings")
+bad = set(english) != used
+if bad:
+    print("FAIL  English keys vs. code, missing:", used - set(english), "unused:", set(english) - used)
 for f in sorted(glob.glob("lang/*.strings")):
-    d = json.loads(subprocess.check_output(["plutil", "-convert", "json", "-o", "-", f]))
-    wanted = {"NSLocalNetworkUsageDescription"} if f == "lang/en.strings" else used
-    wrong = [k for k, v in d.items() if len(re.findall("%", k)) != len(re.findall("%", v))]
+    d = strings(f)
+    wanted = set(english)
+    wrong = [k for k, v in d.items() if not v.strip() or re.findall(r"%.?", v) != re.findall(r"%.?", k)]
     if set(d) != wanted or wrong:
         bad = 1; print("FAIL ", f, "missing:", wanted - set(d), "unused:", set(d) - wanted, "placeholders:", wrong)
     else: print("ok    " + f)
