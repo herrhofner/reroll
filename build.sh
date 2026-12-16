@@ -3,18 +3,40 @@
 # Redraw the icon: swift icon.swift /tmp/i && iconutil -c icns /tmp/i/AppIcon.iconset -o AppIcon.icns
 set -euo pipefail
 cd "$(dirname "$0")"
-app="${1:-$HOME/Applications}/Reroll.app"; shift || true
-rm -rf "$app/Contents"
+folder=${1:-$HOME/Applications}
+if (( $# )); then shift; fi
+mkdir -p -- "$folder"
+folder=$(cd -- "$folder" && pwd -P)
+target="$folder/Reroll.app"
+if [[ -L $target ]] || { [[ -e $target ]] &&
+  [[ $(plutil -extract CFBundleIdentifier raw "$target/Contents/Info.plist" 2>/dev/null) != io.github.herrhofner.reroll ]]; }; then
+  echo "Refusing to replace an unexpected target at $target" >&2
+  exit 1
+fi
+
+# Stage on the destination volume so that a failed build leaves the installed app intact.
+parts=$(mktemp -d "$folder/.reroll.XXXXXXXX")
+app="$parts/Reroll.app"
+installed=0
+cleanup() {
+  if [[ -d $parts/previous.app && $installed == 0 ]]; then
+    if [[ -e $target ]] || ! mv "$parts/previous.app" "$target"; then
+      echo "Previous app saved in $parts/previous.app" >&2
+      return
+    fi
+  fi
+  rm -rf "$parts"
+}
+trap cleanup EXIT
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-parts=$(mktemp -d); trap 'rm -rf "$parts"' EXIT
 for chip in arm64 x86_64; do swiftc -O -target $chip-apple-macos14 "$@" main.swift Bubble.swift -o "$parts/$chip"; done
 lipo -create "$parts/arm64" "$parts/x86_64" -output "$app/Contents/MacOS/reroll"
 cp router.sh AppIcon.icns "$app/Contents/Resources/"
 for file in lang/*.strings; do
-  folder="$app/Contents/Resources/$(basename "$file" .strings).lproj"
-  mkdir "$folder"
-  cp "$file" "$folder/Localizable.strings"
-  cp "$file" "$folder/InfoPlist.strings" # for the local network prompt
+  translation="$app/Contents/Resources/$(basename "$file" .strings).lproj"
+  mkdir "$translation"
+  cp "$file" "$translation/Localizable.strings"
+  cp "$file" "$translation/InfoPlist.strings" # for the local network prompt
 done
 cat > "$app/Contents/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -34,4 +56,8 @@ cat > "$app/Contents/Info.plist" <<'P'
 </dict></plist>
 P
 codesign --force --options runtime --sign - "$app"
-echo "Done: $app"
+codesign --verify --strict --all-architectures "$app"
+if [[ -e $target ]]; then mv "$target" "$parts/previous.app"; fi
+mv "$app" "$target"
+installed=1
+echo "Done: $target"
