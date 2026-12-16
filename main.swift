@@ -16,7 +16,7 @@ func ask(_ mode: String, locations: [String], id: String = "") async -> Answer {
     return await withCheckedContinuation { done in
         DispatchQueue.global().async {
             let p = Process(), pipe = Pipe()
-            p.executableURL = URL(fileURLWithPath: "/bin/sh")
+            p.executableURL = URL(fileURLWithPath: "/bin/bash")
             p.arguments = [Bundle.main.path(forResource: "router", ofType: "sh") ?? ""]
             var environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"] // inherit nothing, proxies included
             environment["mode"] = mode
