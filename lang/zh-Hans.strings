@@ -28,3 +28,10 @@
 "Renewal failed" = "更换失败";
 "Use this router from now on" = "从现在起使用此路由器";
 "Quit Reroll" = "退出 Reroll";
+"Version %@" = "版本 %@";
+"Check for Updates…" = "检查更新…";
+"Reroll is up to date." = "Reroll 已是最新版本。";
+"Version %@ is available." = "版本 %@ 可用。";
+"Download" = "下载";
+"Later" = "稍后";
+"Could not check for updates." = "无法检查更新。";
